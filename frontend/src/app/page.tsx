@@ -8,12 +8,39 @@ import { containerVariants, itemVariants } from "@/lib/transitions";
 import { Zap, Package, Users, Shield, Activity } from "lucide-react";
 
 export default function HomePage() {
-  const [health, setHealth] = useState<"loading" | "ok" | "down">("loading");
+  const [health, setHealth] = useState<"loading" | "waking" | "ok" | "down">("loading");
+  const [seconds, setSeconds] = useState(0);
 
+  // Render free tier: el backend se duerme tras 15 min sin tráfico.
+  // Reintentamos el health check hasta ~90 s mientras despierta (cold start).
   useEffect(() => {
-    healthCheck()
-      .then((res) => setHealth(res.success ? "ok" : "down"))
-      .catch(() => setHealth("down"));
+    let cancelled = false;
+    const started = Date.now();
+    const tick = setInterval(() => setSeconds(Math.round((Date.now() - started) / 1000)), 1000);
+    const slow = setTimeout(() => !cancelled && setHealth((h) => (h === "loading" ? "waking" : h)), 3000);
+
+    const check = async () => {
+      while (!cancelled && Date.now() - started < 90_000) {
+        try {
+          const res = await healthCheck();
+          if (res.success) {
+            if (!cancelled) setHealth("ok");
+            return;
+          }
+        } catch {
+          // el servidor todavía está despertando
+        }
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+      if (!cancelled) setHealth("down");
+    };
+    check().finally(() => clearInterval(tick));
+
+    return () => {
+      cancelled = true;
+      clearInterval(tick);
+      clearTimeout(slow);
+    };
   }, []);
 
   const features = [
@@ -47,12 +74,26 @@ export default function HomePage() {
                 ? "text-danger"
                 : "text-warning"
             }`}
-            animate={health === "loading" ? { opacity: [1, 0.4, 1] } : {}}
+            animate={health === "loading" || health === "waking" ? { opacity: [1, 0.4, 1] } : {}}
             transition={{ repeat: Infinity, duration: 1.2 }}
           >
-            {health === "loading" ? "Checking..." : health === "ok" ? "Online" : "Offline"}
+            {health === "loading"
+              ? "Checking..."
+              : health === "waking"
+              ? `Despertando servidor... ${seconds}s`
+              : health === "ok"
+              ? "Online"
+              : "Offline"}
           </motion.span>
         </motion.div>
+
+        <p className="text-xs text-dark-400 max-w-md mx-auto -mt-3 mb-6">
+          {health === "waking"
+            ? "El backend está en el plan gratuito de Render y se suspende tras 15 min sin uso. Tarda unos 50 segundos en despertar; esta página reintenta sola."
+            : health === "down"
+            ? "El servidor no respondió en 90 s. Recargá la página para volver a intentar."
+            : "Backend en el plan gratuito de Render: si estuvo inactivo, la primera carga puede tardar unos 50 segundos."}
+        </p>
 
         <h1 className="text-5xl sm:text-7xl font-black mb-6">
           <span className="gradient-text">API Rest nodeJs+express</span>
